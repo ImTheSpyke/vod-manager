@@ -1,5 +1,6 @@
 import fs from "fs";
 import https from "https";
+import path from "path";
 import { URL } from "url";
 import { YoutubePrivacy } from "./types";
 
@@ -24,6 +25,47 @@ export interface YoutubeUploadMeta {
 
 export const YOUTUBE_OAUTH_SCOPE = "https://www.googleapis.com/auth/youtube";
 
+// Refresh token obtained from Settings → Authorize YouTube. Stored next to jobs.json
+// so it survives restarts and takes precedence over YOUTUBE_REFRESH_TOKEN in .env.
+const TOKEN_PATH = path.join(
+  path.dirname(process.env.JOBS_PATH || path.join(__dirname, "..", "..", "data", "jobs.json")),
+  "youtube-token.json"
+);
+
+let storedRefreshToken: string | null | undefined;
+
+function readStoredRefreshToken(): string | null {
+  if (storedRefreshToken !== undefined) return storedRefreshToken;
+  storedRefreshToken = null;
+  try {
+    if (fs.existsSync(TOKEN_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(TOKEN_PATH, "utf8"));
+      if (typeof parsed?.refreshToken === "string" && parsed.refreshToken.trim()) {
+        storedRefreshToken = parsed.refreshToken.trim();
+      }
+    }
+  } catch (err) {
+    console.error("Failed to read youtube-token.json:", err);
+  }
+  return storedRefreshToken ?? null;
+}
+
+export function getYoutubeRefreshToken(): string {
+  return readStoredRefreshToken() || (process.env.YOUTUBE_REFRESH_TOKEN || "").trim();
+}
+
+export function saveYoutubeRefreshToken(token: string): void {
+  fs.mkdirSync(path.dirname(TOKEN_PATH), { recursive: true });
+  const tmp = `${TOKEN_PATH}.tmp`;
+  fs.writeFileSync(
+    tmp,
+    JSON.stringify({ refreshToken: token, savedAt: new Date().toISOString() }, null, 2),
+    { encoding: "utf8", mode: 0o600 }
+  );
+  fs.renameSync(tmp, TOKEN_PATH);
+  storedRefreshToken = token;
+}
+
 export function hasYoutubeClient(): boolean {
   return Boolean(process.env.YOUTUBE_CLIENT_ID && process.env.YOUTUBE_CLIENT_SECRET);
 }
@@ -31,7 +73,7 @@ export function hasYoutubeClient(): boolean {
 export function isYoutubeConfigured(): boolean {
   const flag = (process.env.YOUTUBE_ENABLED || "true").trim().toLowerCase();
   if (flag === "0" || flag === "false" || flag === "no" || flag === "off") return false;
-  return hasYoutubeClient() && Boolean(process.env.YOUTUBE_REFRESH_TOKEN);
+  return hasYoutubeClient() && Boolean(getYoutubeRefreshToken());
 }
 
 export function buildYoutubeAuthUrl(opts: { redirectUri: string; state: string }): string {
@@ -87,7 +129,7 @@ async function refreshAccessToken(): Promise<string> {
     body: new URLSearchParams({
       client_id: process.env.YOUTUBE_CLIENT_ID || "",
       client_secret: process.env.YOUTUBE_CLIENT_SECRET || "",
-      refresh_token: process.env.YOUTUBE_REFRESH_TOKEN || "",
+      refresh_token: getYoutubeRefreshToken(),
       grant_type: "refresh_token",
     }),
   });
@@ -288,7 +330,7 @@ export async function uploadToYoutube(opts: {
   onProgress: (percent: number) => void;
 }): Promise<{ videoId: string; playlistWarning: string | null }> {
   if (!isYoutubeConfigured()) {
-    throw new Error("YouTube upload is not configured (.env YOUTUBE_* variables)");
+    throw new Error("YouTube upload is not configured (set YOUTUBE_CLIENT_ID/SECRET in .env, then Authorize YouTube in Settings)");
   }
 
   let token = await refreshAccessToken();

@@ -7,7 +7,6 @@ declare module "express-session" {
     username?: string;
     youtubeOAuthState?: string;
     youtubeOAuthRedirectUri?: string;
-    youtubeRefreshTokenPreview?: string;
   }
 }
 

@@ -314,9 +314,3 @@ details.job-log summary {
 }
 .settings-section h2 { margin-bottom: 8px; }
 #yt-authorize-btn { margin: 4px 0 12px; }
-#yt-refresh-token {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.75rem;
-  word-break: break-all;
-}
-#yt-copy-token { margin-top: 8px; }

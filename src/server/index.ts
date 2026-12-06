@@ -15,6 +15,7 @@ import {
   DEFAULT_YOUTUBE_PLAYLIST,
   buildYoutubeAuthUrl,
   exchangeYoutubeAuthCode,
+  saveYoutubeRefreshToken,
   parseYoutubePrivacy,
 } from "./youtube";
 import { getStorageInfo } from "./storage";
@@ -179,19 +180,13 @@ app.get("/api/youtube/oauth/callback", async (req: Request, res: Response) => {
   }
   try {
     const refreshToken = await exchangeYoutubeAuthCode(code, redirectUri);
-    req.session.youtubeRefreshTokenPreview = refreshToken;
+    saveYoutubeRefreshToken(refreshToken);
     req.session.save(() => {
       redirectHome(req, res, "youtube_oauth=ok");
     });
   } catch (err: any) {
     fail(err?.message || "Failed to exchange the Google code.");
   }
-});
-
-app.get("/api/youtube/oauth/result", requireAuth, (req: Request, res: Response) => {
-  const token = req.session.youtubeRefreshTokenPreview || null;
-  req.session.youtubeRefreshTokenPreview = undefined;
-  res.json({ refreshToken: token });
 });
 
 // ---------- Jobs ----------

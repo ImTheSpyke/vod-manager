@@ -107,6 +107,7 @@ let youtubeEnabled = false;
 let autoUploadEnabled = false;
 let youtubeJobId: string | null = null;
 const YT_FORM_KEY = "vod-manager-youtube-form";
+const YT_JOB_DRAFTS_KEY = "vod-manager-youtube-job-drafts";
 
 async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   const res = await fetch(path, {
@@ -579,6 +580,10 @@ jobList.addEventListener("click", async (e) => {
     const ok = window.confirm("Delete the downloaded video file from disk? This cannot be undone.");
     if (!ok) return;
   }
+  if (action === "youtube") {
+    void openYoutubeModal(id);
+    return;
+  }
   target.setAttribute("disabled", "true");
   try {
     if (action === "retry") {
@@ -591,8 +596,6 @@ jobList.addEventListener("click", async (e) => {
       await api(`/api/jobs/${id}/resume`, { method: "POST", body: JSON.stringify({ anyway: true }) });
     } else if (action === "cancel") {
       await api(`/api/jobs/${id}/cancel`, { method: "POST" });
-    } else if (action === "youtube") {
-      await openYoutubeModal(id);
     } else if (action === "delete-file") {
       await api(`/api/jobs/${id}/file`, { method: "DELETE" });
     } else if (action === "delete") {
@@ -681,25 +684,13 @@ async function handleYoutubeOauthReturn(): Promise<void> {
   window.history.replaceState({}, "", window.location.pathname);
   settingsModal.classList.remove("hidden");
   await loadYoutubeOauthInfo().catch(() => void 0);
-  const tokenWrap = $<HTMLDivElement>("yt-token-wrap");
-  const tokenField = $<HTMLTextAreaElement>("yt-refresh-token");
   const status = $<HTMLParagraphElement>("yt-oauth-status");
   if (result === "ok") {
-    try {
-      const data = await api<{ refreshToken: string | null }>("/api/youtube/oauth/result");
-      if (data.refreshToken) {
-        tokenField.value = data.refreshToken;
-        tokenWrap.classList.remove("hidden");
-        status.textContent = "Copy the token into .env as YOUTUBE_REFRESH_TOKEN, then restart.";
-      } else {
-        status.textContent = "Authorization succeeded but the token was already consumed. Run Authorize again.";
-      }
-    } catch (err: any) {
-      status.textContent = err.message || "Could not read the refresh token.";
-    }
+    await loadSettingsIntoForm().catch(() => void 0);
+    void hydrateDashboard();
+    status.textContent = "YouTube authorized and saved. Uploads are ready, no restart needed.";
     return;
   }
-  tokenWrap.classList.add("hidden");
   status.textContent = reason || "YouTube authorization failed.";
 }
 
@@ -709,22 +700,12 @@ settingsBtn.addEventListener("click", () => {
   loadYoutubeOauthInfo().catch(() => void 0);
 });
 settingsCancel.addEventListener("click", () => settingsModal.classList.add("hidden"));
-settingsModal.addEventListener("click", (e) => {
+settingsModal.addEventListener("pointerdown", (e) => {
   if (e.target === settingsModal) settingsModal.classList.add("hidden");
 });
 
 $<HTMLButtonElement>("yt-authorize-btn").addEventListener("click", () => {
   window.location.href = "/api/youtube/oauth/start";
-});
-$<HTMLButtonElement>("yt-copy-token").addEventListener("click", async () => {
-  const value = $<HTMLTextAreaElement>("yt-refresh-token").value;
-  if (!value) return;
-  try {
-    await navigator.clipboard.writeText(value);
-    $<HTMLParagraphElement>("yt-oauth-status").textContent = "Copied. Paste it into .env, then restart.";
-  } catch {
-    $<HTMLTextAreaElement>("yt-refresh-token").select();
-  }
 });
 
 settingsForm.addEventListener("submit", async (e) => {
@@ -811,6 +792,77 @@ function saveYoutubeFormDraft(): void {
   );
 }
 
+type YoutubePrivacyValue = "public" | "unlisted" | "private";
+
+interface YoutubeJobDraft {
+  title: string;
+  description: string;
+  privacy: YoutubePrivacyValue;
+  playlistId: string;
+  updatedAt: number;
+}
+
+function readYoutubeJobDrafts(): Record<string, YoutubeJobDraft> {
+  try {
+    const raw = localStorage.getItem(YT_JOB_DRAFTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeYoutubeJobDrafts(drafts: Record<string, YoutubeJobDraft>): void {
+  try {
+    localStorage.setItem(YT_JOB_DRAFTS_KEY, JSON.stringify(drafts));
+  } catch {
+    /* storage full or unavailable */
+  }
+}
+
+function getYoutubeJobDraft(jobId: string): YoutubeJobDraft | null {
+  const draft = readYoutubeJobDrafts()[jobId];
+  if (!draft || typeof draft.title !== "string") return null;
+  return draft;
+}
+
+function saveYoutubeJobDraft(): void {
+  if (!youtubeJobId) return;
+  const drafts = readYoutubeJobDrafts();
+  const previous = drafts[youtubeJobId];
+  const playlistLoading = ytPlaylist.options.length <= 1 && ytPlaylist.value === "" &&
+    ytPlaylist.options[0]?.textContent === "Loading playlists...";
+  drafts[youtubeJobId] = {
+    title: ytTitle.value,
+    description: ytDescription?.value || "",
+    privacy: ytPrivacy.value as YoutubePrivacyValue,
+    // Keep the saved playlist while the list is still loading.
+    playlistId: playlistLoading ? previous?.playlistId || "" : ytPlaylist.value || "",
+    updatedAt: Date.now(),
+  };
+  writeYoutubeJobDrafts(drafts);
+}
+
+function deleteYoutubeJobDraft(jobId: string): void {
+  const drafts = readYoutubeJobDrafts();
+  if (!(jobId in drafts)) return;
+  delete drafts[jobId];
+  writeYoutubeJobDrafts(drafts);
+}
+
+function pruneYoutubeJobDrafts(existingJobIds: string[]): void {
+  const keep = new Set(existingJobIds);
+  const drafts = readYoutubeJobDrafts();
+  let changed = false;
+  for (const id of Object.keys(drafts)) {
+    if (!keep.has(id)) {
+      delete drafts[id];
+      changed = true;
+    }
+  }
+  if (changed) writeYoutubeJobDrafts(drafts);
+}
+
 function jobChannelUrl(job: DownloadJob | undefined): string {
   if (!job) return "";
   if (job.channelUrl) return job.channelUrl;
@@ -832,7 +884,13 @@ function updateTitleCount(): void {
   ytTitleCount.textContent = `${ytTitle.value.length} / 100`;
 }
 
-ytTitle.addEventListener("input", updateTitleCount);
+ytTitle.addEventListener("input", () => {
+  updateTitleCount();
+  saveYoutubeJobDraft();
+});
+ytDescription?.addEventListener("input", saveYoutubeJobDraft);
+ytPrivacy.addEventListener("change", saveYoutubeJobDraft);
+ytPlaylist.addEventListener("change", saveYoutubeJobDraft);
 
 function closeYoutubeModal(): void {
   youtubeModal.classList.add("hidden");
@@ -842,34 +900,58 @@ function closeYoutubeModal(): void {
 async function openYoutubeModal(jobId: string): Promise<void> {
   youtubeJobId = jobId;
   youtubeError.classList.add("hidden");
+  youtubeSubmit.disabled = false;
+
   const draft = loadYoutubeFormDraft();
-  let settingsDraft: YoutubeAppSettings | undefined;
-  try {
-    const settings = await api<AppSettings>("/api/settings");
-    settingsDraft = settings.youtube;
-  } catch {
-    settingsDraft = undefined;
+  const initialJobDraft = getYoutubeJobDraft(jobId);
+  ytPrivacy.value = initialJobDraft?.privacy || draft.privacy || "unlisted";
+  ytTitle.value = initialJobDraft?.title ?? defaultYoutubeTitle(undefined);
+  if (ytDescription) {
+    ytDescription.value = initialJobDraft?.description ?? defaultYoutubeDescription(undefined);
   }
-  ytPrivacy.value = settingsDraft?.privacy || draft.privacy || "unlisted";
-  const preferredPlaylist = settingsDraft?.playlistId || draft.playlistId || "";
+  updateTitleCount();
+
   ytPlaylist.replaceChildren();
   const loading = document.createElement("option");
   loading.value = "";
   loading.textContent = "Loading playlists...";
   ytPlaylist.appendChild(loading);
-  youtubeSubmit.disabled = true;
+
+  youtubeModal.classList.remove("hidden");
 
   const jobs = await api<DownloadJob[]>("/api/jobs").catch(() => [] as DownloadJob[]);
   const job = jobs.find((j) => j.id === jobId);
-  ytTitle.value = defaultYoutubeTitle(job);
-  ytDescription.value = defaultYoutubeDescription(job);
-  updateTitleCount();
-  youtubeModal.classList.remove("hidden");
+  if (youtubeJobId !== jobId) return;
+  if (jobs.length) pruneYoutubeJobDrafts(jobs.map((j) => j.id));
+  // Re-read: the user may have typed while jobs were loading (saved as a draft).
+  if (!getYoutubeJobDraft(jobId)) {
+    ytTitle.value = defaultYoutubeTitle(job);
+    if (ytDescription) ytDescription.value = defaultYoutubeDescription(job);
+    updateTitleCount();
+  }
+
+  let preferredPlaylist = draft.playlistId || "";
+  try {
+    const settings = await api<AppSettings>("/api/settings");
+    if (youtubeJobId !== jobId) return;
+    const jobDraft = getYoutubeJobDraft(jobId);
+    if (jobDraft) {
+      preferredPlaylist = jobDraft.playlistId;
+    } else {
+      if (settings.youtube?.privacy) ytPrivacy.value = settings.youtube.privacy;
+      if (settings.youtube?.playlistId) preferredPlaylist = settings.youtube.playlistId;
+    }
+  } catch {
+    const jobDraft = getYoutubeJobDraft(jobId);
+    if (jobDraft) preferredPlaylist = jobDraft.playlistId;
+  }
+  if (youtubeJobId !== jobId) return;
 
   try {
     const data = await api<{ playlists: { id: string; title: string }[]; defaultTitle: string }>(
       "/api/youtube/playlists"
     );
+    if (youtubeJobId !== jobId) return;
     ytPlaylist.replaceChildren();
     const none = document.createElement("option");
     none.value = "";
@@ -884,23 +966,33 @@ async function openYoutubeModal(jobId: string): Promise<void> {
       ytPlaylist.appendChild(option);
       if (playlist.title.trim().toLowerCase() === defaultTitle) defaultId = playlist.id;
     }
-    if (preferredPlaylist && Array.from(ytPlaylist.options).some((o) => o.value === preferredPlaylist)) {
+    const hasJobDraft = !!getYoutubeJobDraft(jobId);
+    if (hasJobDraft && preferredPlaylist === "") {
+      ytPlaylist.value = "";
+    } else if (
+      preferredPlaylist &&
+      Array.from(ytPlaylist.options).some((o) => o.value === preferredPlaylist)
+    ) {
       ytPlaylist.value = preferredPlaylist;
     } else {
       ytPlaylist.value = defaultId;
     }
-    youtubeSubmit.disabled = false;
   } catch (err: any) {
+    if (youtubeJobId !== jobId) return;
+    ytPlaylist.replaceChildren();
+    const none = document.createElement("option");
+    none.value = "";
+    none.textContent = "No playlist";
+    ytPlaylist.appendChild(none);
     youtubeError.textContent =
       err.message ||
       "Could not load playlists. Authorize YouTube again from Settings if playlist access is missing.";
     youtubeError.classList.remove("hidden");
-    youtubeSubmit.disabled = false;
   }
 }
 
 youtubeCancel.addEventListener("click", () => closeYoutubeModal());
-youtubeModal.addEventListener("click", (e) => {
+youtubeModal.addEventListener("pointerdown", (e) => {
   if (e.target === youtubeModal) closeYoutubeModal();
 });
 
@@ -910,16 +1002,18 @@ youtubeForm.addEventListener("submit", async (e) => {
   saveYoutubeFormDraft();
   youtubeError.classList.add("hidden");
   youtubeSubmit.disabled = true;
+  const submittedJobId = youtubeJobId;
   try {
-    await api(`/api/jobs/${youtubeJobId}/youtube`, {
+    await api(`/api/jobs/${submittedJobId}/youtube`, {
       method: "POST",
       body: JSON.stringify({
         title: ytTitle.value.trim().slice(0, 100),
         privacy: ytPrivacy.value,
-        description: ytDescription.value.slice(0, 5000),
+        description: (ytDescription?.value || "").slice(0, 5000),
         playlistId: ytPlaylist.value || null,
       }),
     });
+    deleteYoutubeJobDraft(submittedJobId);
     closeYoutubeModal();
   } catch (err: any) {
     youtubeError.textContent = err.message || "Failed to start YouTube upload";
