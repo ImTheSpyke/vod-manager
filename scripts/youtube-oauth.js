@@ -76,8 +76,17 @@ async function main() {
 
   try {
     const refreshToken = await exchangeCode(code);
-    console.log("\nYOUTUBE_REFRESH_TOKEN=" + refreshToken);
-    console.log("\nPaste that into .env, then restart the app.");
+    const fs = require("fs");
+    const jobsPath = process.env.JOBS_PATH || path.join(__dirname, "..", "data", "jobs.json");
+    const tokenPath = path.join(path.dirname(jobsPath), "youtube-token.json");
+    fs.mkdirSync(path.dirname(tokenPath), { recursive: true });
+    fs.writeFileSync(
+      tokenPath,
+      JSON.stringify({ refreshToken, savedAt: new Date().toISOString() }, null, 2),
+      { encoding: "utf8", mode: 0o600 }
+    );
+    console.log("\nSaved refresh token to " + tokenPath);
+    console.log("A running app picks it up on its next restart; re-authorizing from Settings needs no restart.");
   } catch (err) {
     console.error("Failed to exchange code:", err.message);
     console.error("Codes expire quickly. Run npm run youtube:oauth again and open a fresh URL.");
