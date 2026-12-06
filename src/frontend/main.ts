@@ -579,6 +579,10 @@ jobList.addEventListener("click", async (e) => {
     const ok = window.confirm("Delete the downloaded video file from disk? This cannot be undone.");
     if (!ok) return;
   }
+  if (action === "youtube") {
+    void openYoutubeModal(id);
+    return;
+  }
   target.setAttribute("disabled", "true");
   try {
     if (action === "retry") {
@@ -591,8 +595,6 @@ jobList.addEventListener("click", async (e) => {
       await api(`/api/jobs/${id}/resume`, { method: "POST", body: JSON.stringify({ anyway: true }) });
     } else if (action === "cancel") {
       await api(`/api/jobs/${id}/cancel`, { method: "POST" });
-    } else if (action === "youtube") {
-      await openYoutubeModal(id);
     } else if (action === "delete-file") {
       await api(`/api/jobs/${id}/file`, { method: "DELETE" });
     } else if (action === "delete") {
@@ -709,7 +711,7 @@ settingsBtn.addEventListener("click", () => {
   loadYoutubeOauthInfo().catch(() => void 0);
 });
 settingsCancel.addEventListener("click", () => settingsModal.classList.add("hidden"));
-settingsModal.addEventListener("click", (e) => {
+settingsModal.addEventListener("pointerdown", (e) => {
   if (e.target === settingsModal) settingsModal.classList.add("hidden");
 });
 
@@ -842,34 +844,44 @@ function closeYoutubeModal(): void {
 async function openYoutubeModal(jobId: string): Promise<void> {
   youtubeJobId = jobId;
   youtubeError.classList.add("hidden");
+  youtubeSubmit.disabled = false;
+
   const draft = loadYoutubeFormDraft();
-  let settingsDraft: YoutubeAppSettings | undefined;
-  try {
-    const settings = await api<AppSettings>("/api/settings");
-    settingsDraft = settings.youtube;
-  } catch {
-    settingsDraft = undefined;
-  }
-  ytPrivacy.value = settingsDraft?.privacy || draft.privacy || "unlisted";
-  const preferredPlaylist = settingsDraft?.playlistId || draft.playlistId || "";
+  ytPrivacy.value = draft.privacy || "unlisted";
+  ytTitle.value = defaultYoutubeTitle(undefined);
+  if (ytDescription) ytDescription.value = defaultYoutubeDescription(undefined);
+  updateTitleCount();
+
   ytPlaylist.replaceChildren();
   const loading = document.createElement("option");
   loading.value = "";
   loading.textContent = "Loading playlists...";
   ytPlaylist.appendChild(loading);
-  youtubeSubmit.disabled = true;
+
+  youtubeModal.classList.remove("hidden");
 
   const jobs = await api<DownloadJob[]>("/api/jobs").catch(() => [] as DownloadJob[]);
   const job = jobs.find((j) => j.id === jobId);
+  if (youtubeJobId !== jobId) return;
   ytTitle.value = defaultYoutubeTitle(job);
-  ytDescription.value = defaultYoutubeDescription(job);
+  if (ytDescription) ytDescription.value = defaultYoutubeDescription(job);
   updateTitleCount();
-  youtubeModal.classList.remove("hidden");
+
+  let preferredPlaylist = draft.playlistId || "";
+  try {
+    const settings = await api<AppSettings>("/api/settings");
+    if (settings.youtube?.privacy) ytPrivacy.value = settings.youtube.privacy;
+    if (settings.youtube?.playlistId) preferredPlaylist = settings.youtube.playlistId;
+  } catch {
+    /* draft values already applied */
+  }
+  if (youtubeJobId !== jobId) return;
 
   try {
     const data = await api<{ playlists: { id: string; title: string }[]; defaultTitle: string }>(
       "/api/youtube/playlists"
     );
+    if (youtubeJobId !== jobId) return;
     ytPlaylist.replaceChildren();
     const none = document.createElement("option");
     none.value = "";
@@ -889,18 +901,22 @@ async function openYoutubeModal(jobId: string): Promise<void> {
     } else {
       ytPlaylist.value = defaultId;
     }
-    youtubeSubmit.disabled = false;
   } catch (err: any) {
+    if (youtubeJobId !== jobId) return;
+    ytPlaylist.replaceChildren();
+    const none = document.createElement("option");
+    none.value = "";
+    none.textContent = "No playlist";
+    ytPlaylist.appendChild(none);
     youtubeError.textContent =
       err.message ||
       "Could not load playlists. Authorize YouTube again from Settings if playlist access is missing.";
     youtubeError.classList.remove("hidden");
-    youtubeSubmit.disabled = false;
   }
 }
 
 youtubeCancel.addEventListener("click", () => closeYoutubeModal());
-youtubeModal.addEventListener("click", (e) => {
+youtubeModal.addEventListener("pointerdown", (e) => {
   if (e.target === youtubeModal) closeYoutubeModal();
 });
 
@@ -916,7 +932,7 @@ youtubeForm.addEventListener("submit", async (e) => {
       body: JSON.stringify({
         title: ytTitle.value.trim().slice(0, 100),
         privacy: ytPrivacy.value,
-        description: ytDescription.value.slice(0, 5000),
+        description: (ytDescription?.value || "").slice(0, 5000),
         playlistId: ytPlaylist.value || null,
       }),
     });
